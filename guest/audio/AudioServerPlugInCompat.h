@@ -15,6 +15,11 @@ typedef UInt32 AudioObjectPropertySelector;
 typedef UInt32 AudioObjectPropertyScope;
 typedef UInt32 AudioObjectPropertyElement;
 
+typedef struct AudioStreamRangedDescription {
+  AudioStreamBasicDescription mFormat;
+  AudioValueRange mSampleRateRange;
+} AudioStreamRangedDescription;
+
 typedef struct AudioObjectPropertyAddress {
   AudioObjectPropertySelector mSelector;
   AudioObjectPropertyScope mScope;
@@ -129,6 +134,10 @@ enum {
   kAudioPlugInClassID = 'aplg',
   kAudioDeviceClassID = 'adev',
   kAudioStreamClassID = 'astr',
+  kAudioLevelControlClassID = 'levl',
+  kAudioVolumeControlClassID = 'vlme',
+  kAudioBooleanControlClassID = 'togl',
+  kAudioMuteControlClassID = 'mute',
   kAudioSelectorControlClassID = 'slct',
   kAudioDataSourceControlClassID = 'dsrc',
 
@@ -156,6 +165,14 @@ enum {
   kAudioControlPropertyScope = 'cscp',
   kAudioControlPropertyElement = 'celm',
 
+  kAudioLevelControlPropertyScalarValue = 'lcsv',
+  kAudioLevelControlPropertyDecibelValue = 'lcdv',
+  kAudioLevelControlPropertyDecibelRange = 'lcdr',
+  kAudioLevelControlPropertyConvertScalarToDecibels = 'lcsd',
+  kAudioLevelControlPropertyConvertDecibelsToScalar = 'lcds',
+
+  kAudioBooleanControlPropertyValue = 'bcvl',
+
   kAudioSelectorControlPropertyCurrentItem = 'scci',
   kAudioSelectorControlPropertyAvailableItems = 'scai',
   kAudioSelectorControlPropertyItemName = 'scin',
@@ -167,12 +184,15 @@ enum {
   kAudioDeviceTransportTypeBuiltIn = 'bltn',
   kAudioDevicePropertyRelatedDevices = 'akin',
   kAudioDevicePropertyClockDomain = 'clkd',
+  kAudioDevicePropertyClockIsStable = 'cstb',
   kAudioDevicePropertyDeviceIsAlive = 'livn',
   kAudioDevicePropertyDeviceIsRunning = 'goin',
   kAudioDevicePropertyDeviceCanBeDefaultDevice = 'dflt',
   kAudioDevicePropertyDeviceCanBeDefaultSystemDevice = 'sflt',
   kAudioDevicePropertyLatency = 'ltnc',
   kAudioDevicePropertySafetyOffset = 'saft',
+  kAudioDevicePropertyBufferFrameSize = 'fsiz',
+  kAudioDevicePropertyBufferFrameSizeRange = 'fsz#',
   kAudioDevicePropertyStreams = 'stm#',
   kAudioDevicePropertyNominalSampleRate = 'nsrt',
   kAudioDevicePropertyAvailableNominalSampleRates = 'nsr#',
