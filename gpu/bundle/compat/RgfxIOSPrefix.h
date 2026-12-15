@@ -13,6 +13,7 @@
 #define IDROID_RGFX_IOS_PREFIX_H_
 
 #include <Availability.h>
+#include <TargetConditionals.h>
 #include <os/availability.h>
 
 #pragma push_macro("API_UNAVAILABLE")
@@ -27,6 +28,7 @@
 #pragma pop_macro("__API_UNAVAILABLE")
 #pragma pop_macro("API_UNAVAILABLE")
 
+#if !TARGET_OS_OSX
 // A Mac's GPU location, which the iOS SDK leaves out altogether (MTLDevice.h on macOS).
 typedef NS_ENUM(NSUInteger, MTLDeviceLocation) {
 	MTLDeviceLocationBuiltIn = 0,
@@ -34,5 +36,22 @@ typedef NS_ENUM(NSUInteger, MTLDeviceLocation) {
 	MTLDeviceLocationExternal = 2,
 	MTLDeviceLocationUnspecified = NSUIntegerMax,
 };
+#endif
+
+// Metal 27 API names used in reims-vgpu's guest bundle when built against an iOS/macOS 26 SDK.
+#if (defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED < 270000) || \
+    (defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED < 270000)
+typedef NSInteger MTLTensorPlaneType;
+typedef NSInteger MTLForwardProgressUsage;
+@class MTLTensorBufferAttachments;
+
+@interface MTLComputePipelineDescriptor (RgfxSdkCompat)
+@property(nonatomic) MTLForwardProgressUsage forwardProgressUsage;
+@end
+
+@interface MTLTextureViewDescriptor (RgfxSdkCompat)
+@property(nonatomic) float minLOD;
+@end
+#endif
 
 #endif
