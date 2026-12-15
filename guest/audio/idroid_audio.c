@@ -15,7 +15,11 @@
 // A second device stands for the phone's linear actuator. iOS synthesizes its haptics as
 // audio and plays them on the device with the UID "Actuator": one channel, the waveform the
 // motor is to follow. That goes to /dev/idroid-haptic, which ikernel connects to the app.
+#if __has_include(<CoreAudio/AudioServerPlugIn.h>)
 #include <CoreAudio/AudioServerPlugIn.h>
+#else
+#include "AudioServerPlugInCompat.h"
+#endif
 #include <CoreFoundation/CFPlugInCOM.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <TargetConditionals.h>
