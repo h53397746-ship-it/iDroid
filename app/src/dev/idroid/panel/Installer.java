@@ -258,13 +258,9 @@ final class Installer {
                 File inbox = new InstallJobs(home).inbox;
                 File entry = new File(inbox, InstallJobs.newId());
                 File stage = new File(entry + ".part");
-                try {
-                    if (GuestFiles.copy(c, "assets/share/", stage) >= 2 && stage.renameTo(entry)) {
-                        wake(new File(inbox, ".wake"));
-                    } else {
-                        InstallJobs.deletePart(stage);
-                    }
-                } catch (IOException e) {
+                if (GuestFiles.copy(c, "assets/share/", stage) >= 2 && stage.renameTo(entry)) {
+                    wake(new File(inbox, ".wake"));
+                } else {
                     InstallJobs.deletePart(stage);
                 }
             } catch (IOException e) {
