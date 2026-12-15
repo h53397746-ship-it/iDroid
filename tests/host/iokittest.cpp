@@ -58,6 +58,7 @@ static bool g_test_mac = false;
 
 namespace identity {
 unsigned display_scale() { return 2; }
+bool phone() { return !g_test_mac; }
 bool mac() { return g_test_mac; }
 const Identity& get() {
   static Identity i;
