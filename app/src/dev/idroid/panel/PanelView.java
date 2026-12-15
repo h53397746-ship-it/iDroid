@@ -1495,6 +1495,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     private final ScrollPacing scroll = new ScrollPacing();
     private VelocityTracker velocity;
+    private int cachedTouchSlop = -1;
+    private int cachedMinFlingVelocity = -1;
+    private final float[] touchPt = new float[2];
 
     private void endFling() {
         DisplayLink.fling(this, false);
@@ -1510,7 +1513,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (action == MotionEvent.ACTION_DOWN) {
             endFling();
             velocity = VelocityTracker.obtain();
-            scroll.down(e.getX(), e.getY(), ViewConfiguration.get(getContext()).getScaledTouchSlop());
+            if (cachedTouchSlop < 0) cachedTouchSlop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+            scroll.down(e.getX(), e.getY(), cachedTouchSlop);
         } else if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN) {
             endFling();
         }
@@ -1521,11 +1525,12 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                     && !saverOn && requestedHz >= 90 && hasWindowFocus())
                 DisplayLink.drag(this, requestedHz);
         } else if (action == MotionEvent.ACTION_UP) {
-            ViewConfiguration config = ViewConfiguration.get(getContext());
+            if (cachedMinFlingVelocity < 0)
+                cachedMinFlingVelocity = ViewConfiguration.get(getContext()).getScaledMinimumFlingVelocity();
             velocity.computeCurrentVelocity(1000);
             double speed = Math.hypot(velocity.getXVelocity(), velocity.getYVelocity());
             DisplayLink.fling(this, scroll.fling(e.getX(), e.getY(), e.getEventTime(), speed,
-                    config.getScaledMinimumFlingVelocity()));
+                    cachedMinFlingVelocity));
             velocity.recycle();
             velocity = null;
         }
@@ -1612,10 +1617,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     }
 
     private void send(long nanos, int finger, int phase, float px, float py) {
-        float[] pt = new float[2];
-        if (!mapToPanel(px, py, pt)) return;
-        fingerX[finger] = pt[0];
-        fingerY[finger] = pt[1];
+        if (!mapToPanel(px, py, touchPt)) return;
+        fingerX[finger] = touchPt[0];
+        fingerY[finger] = touchPt[1];
         link.touch(nanos, finger, phase, fingerX[finger], fingerY[finger], relativeTouch);
     }
 

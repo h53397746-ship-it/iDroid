@@ -207,11 +207,17 @@ final class Installer {
                             .setNegativeButton(android.R.string.cancel, null);
                     if (installed) {
                         dialog.setPositiveButton(R.string.helper_remove, (d, i) -> {
+                            activity.getSharedPreferences("panel", Context.MODE_PRIVATE)
+                                    .edit().putBoolean("helperRemoved_" + device.name(), true).apply();
                             if (!signal(new File(new InstallJobs(home).inbox, ".wake"), (byte)'U'))
                                 toast(activity, activity.getString(R.string.helper_offline));
                         });
                         if (newer) dialog.setNeutralButton(R.string.helper_update, (d, i) -> installHelper(activity, device));
-                    } else dialog.setPositiveButton(R.string.helper_install, (d, i) -> installHelper(activity, device));
+                    } else dialog.setPositiveButton(R.string.helper_install, (d, i) -> {
+                        activity.getSharedPreferences("panel", Context.MODE_PRIVATE)
+                                .edit().putBoolean("helperRemoved_" + device.name(), false).apply();
+                        installHelper(activity, device);
+                    });
                     android.app.AlertDialog shown = dialog.show();
                     // The installed state's positive action is "remove", which is destructive.
                     if (installed) Dialogs.danger(shown);
@@ -231,6 +237,40 @@ final class Installer {
                     java.nio.charset.StandardCharsets.UTF_8).contains("<string>dev.idroid.install</string>")) return info;
         }
         return null;
+    }
+
+    /** Auto-install or auto-update iDroid Assistant on iOS boot unless explicitly removed. */
+    static void ensureHelper(Context context, Device device) {
+        if (!device.ios()) return;
+        Context c = context.getApplicationContext();
+        if (c.getSharedPreferences("panel", Context.MODE_PRIVATE)
+                .getBoolean("helperRemoved_" + device.name(), false)) return;
+        File home = device.home(c);
+        run(home, () -> {
+            try {
+                boolean bundled;
+                try (java.util.zip.ZipFile apk = new java.util.zip.ZipFile(c.getApplicationInfo().sourceDir)) {
+                    bundled = InstallJobs.bundledHelper(apk);
+                }
+                if (!bundled) return;
+                File info = helperInfo(home);
+                if (info != null && !GuestFiles.differs(c, InstallJobs.HELPER, info.getParentFile())) return;
+                File inbox = new InstallJobs(home).inbox;
+                File entry = new File(inbox, InstallJobs.newId());
+                File stage = new File(entry + ".part");
+                try {
+                    if (GuestFiles.copy(c, "assets/share/", stage) >= 2 && stage.renameTo(entry)) {
+                        wake(new File(inbox, ".wake"));
+                    } else {
+                        InstallJobs.deletePart(stage);
+                    }
+                } catch (IOException e) {
+                    InstallJobs.deletePart(stage);
+                }
+            } catch (IOException e) {
+                Log.w(TAG, "Cannot auto-sync assistant", e);
+            }
+        });
     }
 
     private static void installHelper(Context context, Device device) {

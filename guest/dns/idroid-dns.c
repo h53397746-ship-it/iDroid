@@ -245,7 +245,7 @@ extern int sc_error(void) __asm__("_SCError");
 extern const char* sc_error_string(int) __asm__("_SCErrorString");
 
 #define SERVICE_KEY "State:/Network/Service/dev.idroid.en0/"
-enum { kRecheckSeconds = 10 };
+enum { kRecheckSeconds = 3 };
 
 enum { kNetRtFlags = 2, kRtfGateway = 0x2, kRtaxDst = 0, kRtaxGateway = 1, kRtaxMax = 8 };
 struct RouteMessage {

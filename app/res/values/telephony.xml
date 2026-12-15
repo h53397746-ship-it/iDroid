@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="telephony_title">Phone, SMS &amp; SIM bridge</string>
+    <string name="telephony_off">Off · Allow iDroid Assistant to read SIM status, place calls, and send or read SMS.</string>
+    <string name="telephony_on">On · Available in iDroid Assistant for calls, SMS, and SIM status.</string>
+    <string name="telephony_revoked">On, permissions missing. Tap to turn off.</string>
+    <string name="telephony_denied">Allow Phone and SMS permissions for iDroid in Android settings, then turn this bridge on again.</string>
+</resources>

@@ -295,9 +295,156 @@ static int release_now(const struct FrameRelease* frame) {
   return error != EAGAIN && !(fence >= 0 && error == ETOOMANYREFS);
 }
 
+// Persistent fence-release worker so SurfaceFlinger buffer releases never churn pthreads
+// on every frame. Holds at most kMaxDeferred in-flight entries (> kBuffers).
+enum { kMaxDeferred = 32 };
+struct DeferredSlot {
+  int used;
+  uint32_t generation;
+  uint32_t seq;
+  int fence;
+};
+static pthread_mutex_t g_def_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t g_def_once = PTHREAD_ONCE_INIT;
+static int g_def_wake_r = -1;
+static int g_def_wake_w = -1;
+static struct DeferredSlot g_def[kMaxDeferred];
+
+static void wake_release_worker(void) {
+  if (g_def_wake_w >= 0) {
+    char b = 1;
+    ssize_t ignored = write(g_def_wake_w, &b, 1);
+    (void)ignored;
+  }
+}
+
+static void* release_worker_main(void* arg) {
+  (void)arg;
+  for (;;) {
+    struct pollfd pfds[1 + kMaxDeferred];
+    int slot_of[kMaxDeferred];
+    int n_poll = 1;
+    pfds[0] = (struct pollfd){.fd = g_def_wake_r, .events = POLLIN, .revents = 0};
+
+    int client_dup = -1;
+    uint32_t cur_gen = 0;
+    pthread_mutex_lock(&g_client_lock);
+    cur_gen = g_generation;
+    if (g_client >= 0) client_dup = fcntl(g_client, F_DUPFD_CLOEXEC, 0);
+    pthread_mutex_unlock(&g_client_lock);
+
+    int need_pollout = 0;
+    pthread_mutex_lock(&g_def_lock);
+    for (int i = 0; i < kMaxDeferred; ++i) {
+      if (!g_def[i].used) continue;
+      if (g_def[i].generation != cur_gen || client_dup < 0) {
+        if (g_def[i].fence >= 0) close(g_def[i].fence);
+        g_def[i].used = 0;
+        continue;
+      }
+      if (g_def[i].fence >= 0) {
+        slot_of[n_poll - 1] = i;
+        pfds[n_poll++] = (struct pollfd){.fd = g_def[i].fence, .events = POLLIN, .revents = 0};
+      } else {
+        need_pollout = 1;
+      }
+    }
+    pthread_mutex_unlock(&g_def_lock);
+
+    if (need_pollout && client_dup >= 0) {
+      slot_of[n_poll - 1] = -2;
+      pfds[n_poll++] = (struct pollfd){.fd = client_dup, .events = POLLOUT | POLLRDHUP, .revents = 0};
+    }
+
+    int ready;
+    do ready = poll(pfds, (nfds_t)n_poll, -1);
+    while (ready < 0 && errno == EINTR);
+
+    if (pfds[0].revents & POLLIN) {
+      char drain[64];
+      while (read(g_def_wake_r, drain, sizeof drain) > 0) {}
+    }
+
+    pthread_mutex_lock(&g_def_lock);
+    for (int p = 1; p < n_poll; ++p) {
+      int si = slot_of[p - 1];
+      short rev = pfds[p].revents;
+      if (si == -2) {
+        if (rev & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL)) {
+          for (int i = 0; i < kMaxDeferred; ++i) {
+            if (g_def[i].used && g_def[i].generation == cur_gen) {
+              if (g_def[i].fence >= 0) close(g_def[i].fence);
+              g_def[i].used = 0;
+            }
+          }
+        } else if (rev & POLLOUT) {
+          for (int i = 0; i < kMaxDeferred; ++i) {
+            if (g_def[i].used && g_def[i].fence < 0) {
+              struct FrameRelease fr = {g_def[i].generation, g_def[i].seq, 0, -1};
+              if (acknowledge(&fr, -1) != EAGAIN) g_def[i].used = 0;
+            }
+          }
+        }
+        continue;
+      }
+      if (si < 0 || !g_def[si].used || !rev) continue;
+      if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+        struct FrameRelease fr = {g_def[si].generation, g_def[si].seq, 0, -1};
+        abort_release(&fr);
+        close(g_def[si].fence);
+        g_def[si].used = 0;
+      } else if (rev & POLLIN) {
+        close(g_def[si].fence);
+        g_def[si].fence = -1;
+        struct FrameRelease fr = {g_def[si].generation, g_def[si].seq, 0, -1};
+        if (acknowledge(&fr, -1) != EAGAIN) g_def[si].used = 0;
+      }
+    }
+    pthread_mutex_unlock(&g_def_lock);
+    if (client_dup >= 0) close(client_dup);
+  }
+  return NULL;
+}
+
+static void init_release_worker(void) {
+  int fds[2];
+  if (pipe2(fds, O_NONBLOCK | O_CLOEXEC) != 0) return;
+  g_def_wake_r = fds[0];
+  g_def_wake_w = fds[1];
+  pthread_t t;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  pthread_attr_setstacksize(&attr, 64 * 1024);
+  if (pthread_create(&t, &attr, release_worker_main, NULL) != 0) {
+    close(g_def_wake_r);
+    close(g_def_wake_w);
+    g_def_wake_r = g_def_wake_w = -1;
+  }
+  pthread_attr_destroy(&attr);
+}
+
 // Takes ownership of both the heap context and the frame's release fence.
 static void defer_release(struct FrameRelease* frame) {
-  // At most the image reader's in-flight frames can be waiting on this path.
+  pthread_once(&g_def_once, init_release_worker);
+  int queued = 0;
+  if (g_def_wake_w >= 0) {
+    pthread_mutex_lock(&g_def_lock);
+    for (int i = 0; i < kMaxDeferred; ++i) {
+      if (!g_def[i].used) {
+        g_def[i] = (struct DeferredSlot){1, frame->generation, frame->seq, frame->fence};
+        queued = 1;
+        break;
+      }
+    }
+    pthread_mutex_unlock(&g_def_lock);
+  }
+  if (queued) {
+    wake_release_worker();
+    free(frame);
+    return;
+  }
+  // Fallback if the worker could not initialize or queue is unexpectedly full.
   pthread_t worker;
   if (pthread_create(&worker, NULL, release_after_fence, frame) == 0) {
     pthread_detach(worker);
@@ -371,7 +518,7 @@ static void on_complete(void* context, ASurfaceTransactionStats* stats) {
   int notify_shown = 0;
   pthread_mutex_lock(&g_lock);
   if (shown->layer == g_layer && shown->generation == g_generation && g_on_screen && !g_layer_shown) {
-    g_layer_shown = 1;
+    __atomic_store_n(&g_layer_shown, 1, __ATOMIC_RELEASE);
     notify_shown = 1;
   }
   layer_drop(shown->layer);
@@ -574,7 +721,8 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
     g_on_screen = 1;
     g_on_screen_seq = seq;
     if (width != g_frame_width || height != g_frame_height) g_size_changed = 1;
-    g_frame_width = width, g_frame_height = height;
+    __atomic_store_n(&g_frame_width, width, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_frame_height, height, __ATOMIC_RELEASE);
   }
   set_shown(t);
   ASurfaceTransaction_setZOrder(t, g_layer->control, 1);
@@ -597,7 +745,7 @@ static void serve(int fd) {
   ++g_generation;
   pthread_mutex_unlock(&g_client_lock);
   g_on_screen = 0;
-  g_layer_shown = 0;
+  __atomic_store_n(&g_layer_shown, 0, __ATOMIC_RELEASE);
   send_showing();
   pthread_mutex_unlock(&g_lock);
   LOGI("display link: the host is here");
@@ -665,7 +813,7 @@ static void serve(int fd) {
       for (int i = 0; i < kBuffers; ++i)
         if (g_buffers[i].buffer && g_buffers[i].id == id) b = &g_buffers[i];
       int resized = 0;
-      if (b && g_layer) ++g_frames;
+      if (b && g_layer) __atomic_fetch_add(&g_frames, 1, __ATOMIC_RELAXED);
       if (b && g_layer && !skip) {
         apply(b->buffer, b->width, b->height, fence, p.c, p.d);
         resized = g_size_changed;
@@ -705,6 +853,7 @@ static void serve(int fd) {
   // Wake workers holding a duplicate of this socket before we close the connection.
   shutdown(fd, SHUT_RDWR);
   pthread_mutex_unlock(&g_client_lock);
+  wake_release_worker();
   pace(0, 0, 0);
   if (g_layer && g_on_screen) {
     SetBufferWithRelease set = buffer_release_api();
@@ -716,7 +865,7 @@ static void serve(int fd) {
     }
   }
   g_on_screen = 0;
-  g_layer_shown = 0;
+  __atomic_store_n(&g_layer_shown, 0, __ATOMIC_RELEASE);
   // The size stays: it is the guest's panel, which a new host draws the same, and a panel laid
   // out while no frame is coming (the app coming back to the front) reads it. The next frame is
   // news either way.
@@ -908,7 +1057,7 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
     }
     g_parent_owned = 0;
     g_on_screen = 0;
-    g_layer_shown = 0;
+    __atomic_store_n(&g_layer_shown, 0, __ATOMIC_RELEASE);
     if (new_parent) {
       ASurfaceControl* control = ASurfaceControl_create(new_parent, "iDroid panel");
       if (control) {
@@ -1032,10 +1181,7 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setAlpha(JNIEnv* env, j
 JNIEXPORT jlong JNICALL Java_dev_idroid_panel_DisplayLink_frameCount(JNIEnv* env, jclass cls) {
   (void)env;
   (void)cls;
-  pthread_mutex_lock(&g_lock);
-  int64_t n = g_frames;
-  pthread_mutex_unlock(&g_lock);
-  return n;
+  return (jlong)__atomic_load_n(&g_frames, __ATOMIC_RELAXED);
 }
 
 // The size of the picture the host's frames carry, as the last one said it, in one read: width
@@ -1044,20 +1190,16 @@ JNIEXPORT jlong JNICALL Java_dev_idroid_panel_DisplayLink_frameCount(JNIEnv* env
 JNIEXPORT jlong JNICALL Java_dev_idroid_panel_DisplayLink_frameSizeNative(JNIEnv* env, jclass cls) {
   (void)env;
   (void)cls;
-  pthread_mutex_lock(&g_lock);
-  jlong size = (jlong)g_frame_width << 32 | (jlong)g_frame_height;
-  pthread_mutex_unlock(&g_lock);
-  return size;
+  uint32_t h = __atomic_load_n(&g_frame_height, __ATOMIC_ACQUIRE);
+  uint32_t w = __atomic_load_n(&g_frame_width, __ATOMIC_RELAXED);
+  return (jlong)w << 32 | (jlong)h;
 }
 
 // Whether the layer's first transaction has completed on SurfaceFlinger.
 JNIEXPORT jboolean JNICALL Java_dev_idroid_panel_DisplayLink_onScreenNative(JNIEnv* env, jclass cls) {
   (void)env;
   (void)cls;
-  pthread_mutex_lock(&g_lock);
-  jboolean shown = g_layer_shown ? JNI_TRUE : JNI_FALSE;
-  pthread_mutex_unlock(&g_lock);
-  return shown;
+  return __atomic_load_n(&g_layer_shown, __ATOMIC_ACQUIRE) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setCursorImage(

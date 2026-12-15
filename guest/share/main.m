@@ -30,6 +30,9 @@ static NSString *text(NSString *zh, NSString *en) {
 }
 
 @interface ShareController : UIViewController <UIDocumentPickerDelegate>
+#ifndef SHARE_EXTENSION
+@property(nonatomic,strong) NSURL *initialFileURL;
+#endif
 @end
 
 @implementation ShareController {
@@ -132,7 +135,14 @@ static NSString *text(NSString *zh, NSString *en) {
   } else if (dataProvider) [self loadFile:dataProvider type:UTTypeData.identifier];
   else [self stage:nil error:nil];
 #else
-  [self finish];
+  if (self.initialFileURL) {
+    [self preparing];
+    NSURL *u = self.initialFileURL;
+    self.initialFileURL = nil;
+    [self readFile:u];
+  } else {
+    [self finish];
+  }
 #endif
 }
 
@@ -161,6 +171,10 @@ static NSString *text(NSString *zh, NSString *en) {
 #ifdef SHARE_EXTENSION
   [self completeShareOpening:nil];
 #else
+  if (self.presentingViewController) {
+    [self dismissViewControllerAnimated:YES completion:nil];
+    return;
+  }
   icon.superview.hidden = YES;
   icon.image = nil;
   connectFolder.hidden = NO;
@@ -431,6 +445,18 @@ static NSString *text(NSString *zh, NSString *en) {
 @end
 
 #ifndef SHARE_EXTENSION
+extern UIViewController *createSideloadHubController(void);
+extern UIViewController *createMediaSyncController(void);
+extern UIViewController *createPhoneBridgeController(void);
+extern UIViewController *createSMSBridgeController(void);
+extern BOOL handleIncomingTelephonyURL(UIViewController *root, NSURL *url);
+
+UIViewController *createInstallerSheetForURL(NSURL *localFileURL) {
+  ShareController *vc = [ShareController new];
+  vc.initialFileURL = localFileURL;
+  return vc;
+}
+
 @interface InstallDelegate : UIResponder <UIApplicationDelegate>
 @end
 @implementation InstallDelegate
@@ -441,8 +467,39 @@ static NSString *text(NSString *zh, NSString *en) {
 @implementation InstallScene
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
   self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
-  self.window.rootViewController = [ShareController new];
+
+  ShareController *install = [ShareController new];
+  install.tabBarItem = [[UITabBarItem alloc] initWithTitle:text(@"安装", @"Install")
+      image:[UIImage systemImageNamed:@"square.and.arrow.down"] tag:0];
+
+  UINavigationController *sideload = [[UINavigationController alloc] initWithRootViewController:createSideloadHubController()];
+  sideload.tabBarItem = [[UITabBarItem alloc] initWithTitle:text(@"侧载", @"Sideload")
+      image:[UIImage systemImageNamed:@"tray.full"] tag:1];
+
+  UINavigationController *sync = [[UINavigationController alloc] initWithRootViewController:createMediaSyncController()];
+  sync.tabBarItem = [[UITabBarItem alloc] initWithTitle:text(@"照片与同步", @"Photos & Sync")
+      image:[UIImage systemImageNamed:@"photo.on.rectangle.angled"] tag:2];
+
+  UINavigationController *phone = [[UINavigationController alloc] initWithRootViewController:createPhoneBridgeController()];
+  phone.tabBarItem = [[UITabBarItem alloc] initWithTitle:text(@"电话", @"Phone")
+      image:[UIImage systemImageNamed:@"phone"] tag:3];
+
+  UINavigationController *sms = [[UINavigationController alloc] initWithRootViewController:createSMSBridgeController()];
+  sms.tabBarItem = [[UITabBarItem alloc] initWithTitle:text(@"短信", @"SMS")
+      image:[UIImage systemImageNamed:@"message"] tag:4];
+
+  UITabBarController *tabs = [UITabBarController new];
+  tabs.viewControllers = @[install, sideload, sync, phone, sms];
+  self.window.rootViewController = tabs;
   [self.window makeKeyAndVisible];
+  for (UIOpenURLContext *ctx in options.URLContexts) {
+    if (ctx.URL) handleIncomingTelephonyURL(tabs, ctx.URL);
+  }
+}
+- (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)URLContexts {
+  for (UIOpenURLContext *ctx in URLContexts) {
+    if (ctx.URL) handleIncomingTelephonyURL(self.window.rootViewController, ctx.URL);
+  }
 }
 - (void)sceneDidDisconnect:(UIScene *)scene { self.window = nil; }
 @end

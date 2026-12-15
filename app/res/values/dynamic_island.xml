@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="settings_dynamic_island">Dynamic Island</string>
+    <string name="settings_dynamic_island_on">Interactive top pill with battery, call, and quick controls</string>
+    <string name="settings_dynamic_island_off">Off</string>
+    <string name="island_model_badge">iPhone 18 Pro · 256 GB</string>
+    <string name="island_call_ringing">Incoming Call</string>
+    <string name="island_call_active">Call in Progress</string>
+    <string name="island_charging">Charging %1$d%%</string>
+    <string name="island_battery">%1$d%% Battery</string>
+    <string name="island_action_home">Home</string>
+    <string name="island_action_torch">Torch</string>
+    <string name="island_action_switcher">Apps</string>
+    <string name="island_action_answer">Answer</string>
+    <string name="island_action_end">End</string>
+    <string name="island_action_controls">Controls</string>
+</resources>

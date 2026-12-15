@@ -77,6 +77,46 @@ final class TorchLink {
         if (t != null) t.turnOffIfOwned();
     }
 
+    static boolean isTorchOn() {
+        TorchLink t;
+        synchronized (TorchLink.class) {
+            t = instance;
+        }
+        if (t == null) return false;
+        synchronized (t.lock) {
+            return (t.state.encodeStatus()[4] & FLAG_ON) != 0;
+        }
+    }
+
+    static boolean toggleHostTorch() {
+        TorchLink t;
+        synchronized (TorchLink.class) {
+            t = instance;
+        }
+        if (t == null || t.cm == null || t.cameraId == null) return false;
+        synchronized (t.hwLock) {
+            boolean on;
+            synchronized (t.lock) {
+                on = (t.state.encodeStatus()[4] & FLAG_ON) != 0;
+            }
+            try {
+                if (!on) {
+                    if (Build.VERSION.SDK_INT >= 33 && t.maxStrength > 1) {
+                        t.turnOnWithStrengthApi33(Math.max(1, t.maxStrength / 2));
+                    } else {
+                        t.cm.setTorchMode(t.cameraId, true);
+                    }
+                } else {
+                    t.cm.setTorchMode(t.cameraId, false);
+                }
+                return true;
+            } catch (CameraAccessException | RuntimeException e) {
+                Log.w(TAG, "Cannot toggle host torch", e);
+                return false;
+            }
+        }
+    }
+
     static int levelToStrength(float level, int maxStrength) {
         return TorchLinkState.levelToStrength(level, maxStrength);
     }

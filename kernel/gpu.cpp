@@ -263,9 +263,14 @@ bool connect_host(int fd) {
 
 int dial() {
   int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-  if (fd >= 0 && !connect_host(fd)) {
-    ::close(fd);
-    return -1;
+  if (fd >= 0) {
+    int buf = 256 * 1024;
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof buf);
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof buf);
+    if (!connect_host(fd)) {
+      ::close(fd);
+      return -1;
+    }
   }
   return fd;
 }
@@ -420,7 +425,7 @@ void close_plain() {
 
 void give_plain(int fd, bool good) {
   std::lock_guard<std::mutex> hold(g_plain_lock);
-  if (good && fd >= fileport::kPrivate && g_plain.size() < 4) {
+  if (good && fd >= fileport::kPrivate && g_plain.size() < 8) {
     g_plain.push_back(fd);
     return;
   }

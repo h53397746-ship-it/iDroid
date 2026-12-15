@@ -149,7 +149,8 @@ final class PanelLink {
             }
         }
         if (refresh) sensors.refreshOrientation();
-        sendInput(true, nanos, packet(trackpad ? TRACKPAD : TOUCH).putInt(finger).putInt(phase).putFloat(x).putFloat(y));
+        sendInput20(true, nanos, trackpad ? TRACKPAD : TOUCH, finger, phase,
+                Float.floatToRawIntBits(x), Float.floatToRawIntBits(y));
     }
 
     /** An Apple Pencil stylus pose and sample (hostlink.h), taken at `nanos` of the monotonic clock. */
@@ -179,16 +180,20 @@ final class PanelLink {
     }
     /** Pointer movement (relative pixels, or normalized 0..1 with POINTER_ABSOLUTE) and button mask. */
     void pointer(long nanos, int buttons, int flags, float x, float y) {
-        sendInput(true, nanos, packet(POINTER).putInt(buttons).putInt(flags).putFloat(x).putFloat(y));
+        sendInput20(true, nanos, POINTER, buttons, flags, Float.floatToRawIntBits(x), Float.floatToRawIntBits(y));
     }
 
     /** A motion sensor's sample (MotionSensors), taken at `nanos` of the monotonic clock. */
     void sensor(long nanos, int sensor, float x, float y, float z) {
         // Drop frequent samples when the writer falls behind touches. Keep orientation
         // events since the next one may not arrive until the phone turns.
-        ByteBuffer b = packet(SENSOR).putInt(sensor).putFloat(x).putFloat(y).putFloat(z);
-        if (sensor == MotionSensors.ORIENTATION) sendInput(true, nanos, b);
-        else sendSensor(nanos, b);
+        if (sensor == MotionSensors.ORIENTATION) {
+            sendInput20(true, nanos, SENSOR, sensor,
+                    Float.floatToRawIntBits(x), Float.floatToRawIntBits(y), Float.floatToRawIntBits(z));
+        } else {
+            sendSensor20(nanos, SENSOR, sensor,
+                    Float.floatToRawIntBits(x), Float.floatToRawIntBits(y), Float.floatToRawIntBits(z));
+        }
     }
 
     /** Device motion: attitude x, y, z, w, rotation rate, user acceleration (hostlink.h). */
@@ -252,10 +257,27 @@ final class PanelLink {
         }
     }
 
+    private void sendInput20(boolean hasTime, long nanos, int w0, int w1, int w2, int w3, int w4) {
+        synchronized (queueLock) {
+            if (!running || socket == null) return;
+            outbox.enqueueInput20(hasTime, nanos, w0, w1, w2, w3, w4);
+            queueLock.notify();
+        }
+    }
+
     private void sendSensor(long nanos, ByteBuffer packet) {
         synchronized (queueLock) {
             if (!running || socket == null) return;
             if (outbox.enqueueSensor(nanos, packet.array())) {
+                queueLock.notify();
+            }
+        }
+    }
+
+    private void sendSensor20(long nanos, int w0, int w1, int w2, int w3, int w4) {
+        synchronized (queueLock) {
+            if (!running || socket == null) return;
+            if (outbox.enqueueSensor20(nanos, w0, w1, w2, w3, w4)) {
                 queueLock.notify();
             }
         }

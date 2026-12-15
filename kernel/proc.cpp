@@ -279,6 +279,28 @@ int guest_env(const char* gpath, const char** out) {
     if (path::resolve("/usr/libexec/idroid-map-snapshot.dylib", true, host) == 0 && access(host, R_OK) == 0)
       out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-map-snapshot.dylib";
   }
+  // Bridge Apple's MobilePhone.app and MobileSMS.app to Android's SIM, dialer, call log,
+  // and SMS database when the guest telephony dylib is installed.
+  if (identity::ios()) {
+    std::string_view sv(gpath);
+    const bool sys_app = sv.starts_with("/Applications/") ||
+                         sv.starts_with("/private/var/containers/Bundle/Application/") ||
+                         sv.starts_with("/var/containers/Bundle/Application/") ||
+                         sv.starts_with("/private/var/staged_system_apps/");
+    if (sys_app && (sv.ends_with("/MobilePhone.app/MobilePhone") || sv.ends_with("/MobileSMS.app/MobileSMS"))) {
+      for (int i = 0; i < n; ++i)
+        if (std::string_view(out[i]).starts_with("DYLD_INSERT_LIBRARIES=")) return n;
+      char host[path::kMax];
+      if (path::resolve("/usr/libexec/idroid-telephony.dylib", true, host) == 0 && access(host, R_OK) == 0)
+        out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-telephony.dylib";
+    } else if (sv.ends_with("/Preferences.app/Preferences") || sv.ends_with("/Install.app/Install")) {
+      for (int i = 0; i < n; ++i)
+        if (std::string_view(out[i]).starts_with("DYLD_INSERT_LIBRARIES=")) return n;
+      char host[path::kMax];
+      if (path::resolve("/usr/libexec/idroid-deviceinfo.dylib", true, host) == 0 && access(host, R_OK) == 0)
+        out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-deviceinfo.dylib";
+    }
+  }
   return n;
 }
 
@@ -568,7 +590,7 @@ bool is_protected_daemon(const char* path) {
       "syslogd",              "bluetoothd",          "wifid",            "WirelessRadioManager",
       "PerfPowerServices",    "seld",                "aonsensed",        "dhcp6d",
       "sntpd",                "ClarityBoard",        "checkerboard",     "idroid-installd",
-      "idroid-dns",           "cameracaptured",
+      "idroid-dns",           "cameracaptured",      "corespeechd",      "sirittsd",
       // macOS core session, input, display, directory, and sandbox daemons.
       "WindowServer",         "hidd",                "opendirectoryd",   "diskarbitrationd",
       "logind",               "loginwindow",         "coreaudiod",       "iconservicesd",
@@ -632,9 +654,9 @@ void shed_under_pressure() {
       const std::string_view gp(p.path);
       int tier;
       if (gp.find(".appex/") != std::string_view::npos) {
-        if (is_webkit_helper(gp)) {
+        if (is_webkit_helper(gp) || gp.find("Folder.appex/") != std::string_view::npos) {
           if (!severe) continue;
-          tier = 1;  // active WebKit helper: only shed under severe memory pressure
+          tier = 1;  // active WebKit or Files provider: only shed under severe memory pressure
         } else {
           tier = 0;  // on-demand extension: shed first, restarted when asked again
         }

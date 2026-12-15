@@ -4,13 +4,23 @@
   <key>CFBundleExecutable</key><string>Install</string>
   <key>CFBundleName</key><string>iDroid</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>15</string>
+  <key>CFBundleVersion</key><string>16</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
   <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
   <key>MinimumOSVersion</key><string>16.0</string>
   <key>LSRequiresIPhoneOS</key><true/>
   <key>UILaunchScreen</key><dict/>
+  <key>NSPhotoLibraryUsageDescription</key><string>Import Android photos into iOS Photos and export iOS photos to Android.</string>
+  <key>NSPhotoLibraryAddUsageDescription</key><string>Save synced Android photos and videos into iOS Photos.</string>
+  <key>NSContactsUsageDescription</key><string>Sync your Android contacts into iOS Contacts.</string>
+  <key>CFBundleURLTypes</key><array><dict>
+    <key>CFBundleURLName</key><string>dev.idroid.telephony</string>
+    <key>CFBundleURLSchemes</key><array>
+      <string>idroid-tel</string>
+      <string>idroid-sms</string>
+    </array>
+  </dict></array>
   <key>UIApplicationSceneManifest</key><dict>
     <key>UIApplicationSupportsMultipleScenes</key><false/>
     <key>UISceneConfigurations</key><dict>

@@ -171,12 +171,11 @@ int at_path(int64_t dirfd, uint64_t p, bool follow, char* host_out,
 
 // The app container UUID changes on install. A bundle with the same name must
 // not suffice: compare the held exec image with the APK copy outside the guest.
-bool folder_provider() {
-  constexpr char suffix[] = "/Install.app/PlugIns/Folder.appex/Folder";
+bool verify_helper_image(std::string_view suffix, const char* host_rel) {
   if (!std::string_view(g_exe_path).ends_with(suffix)) return false;
   proc::ExecImage image;
   if (!proc::image_of(proc::self_pid(), nullptr, 0, &image) || image.fd < 0) return false;
-  std::string path = std::string(path::root()) + "/../folder-provider/Folder";
+  std::string path = std::string(path::root()) + host_rel;
   int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
   if (fd < 0) return false;
   struct stat st;
@@ -188,6 +187,29 @@ bool folder_provider() {
   }
   close(fd);
   return match;
+}
+
+bool folder_provider() {
+  return verify_helper_image("/Install.app/PlugIns/Folder.appex/Folder", "/../folder-provider/Folder");
+}
+
+bool assistant_helper() {
+  return verify_helper_image("/Install.app/Install", "/../telephony-helper/Install");
+}
+
+bool telephony_helper() {
+  if (assistant_helper()) return true;
+  if (!identity::ios()) return false;
+  std::string_view sv(g_exe_path);
+  const bool sys_app = sv.starts_with("/Applications/") ||
+                       sv.starts_with("/private/var/containers/Bundle/Application/") ||
+                       sv.starts_with("/var/containers/Bundle/Application/") ||
+                       sv.starts_with("/private/var/staged_system_apps/");
+  if (!sys_app || !(sv.ends_with("/MobilePhone.app/MobilePhone") || sv.ends_with("/MobileSMS.app/MobileSMS")))
+    return false;
+  char host_dylib[path::kMax];
+  return path::resolve("/usr/libexec/idroid-telephony.dylib", true, host_dylib) == 0 &&
+         access(host_dylib, R_OK) == 0;
 }
 
 Sys open_bridge(int flags, const char* name, uint8_t stream) {
@@ -265,7 +287,7 @@ Sys open_haptic(int flags) {
 Sys open_microphone(int dflags, bool demand) {
   // Keep a reader on the demand pipe even when the panel loses focus. PCM is read-only.
   const int mode = demand ? d::O_RDWR_ : d::O_RDONLY_;
-  if (!identity::phone() || strcmp(g_exe_path, "/usr/libexec/audiomxd") ||
+  if (!identity::ios() || strcmp(g_exe_path, "/usr/libexec/audiomxd") ||
       dflags != (mode | d::O_NONBLOCK_ | d::O_CLOEXEC_))
     return Sys::fail(d::EACCES_);
   char fifo[path::kMax];
@@ -370,6 +392,14 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
   if (!strcmp(host_path, "/dev/idroid-folder")) {
     if ((lflags & O_ACCMODE) != O_RDWR || !folder_provider()) return Sys::fail(d::EACCES_);
     return open_bridge(lflags, "folder.sock", 0);
+  }
+  if (!strcmp(host_path, "/dev/idroid-telephony")) {
+    if ((lflags & O_ACCMODE) != O_RDWR || !telephony_helper()) return Sys::fail(d::EACCES_);
+    return open_bridge(lflags, "telephony.sock", 0);
+  }
+  if (!strcmp(host_path, "/dev/idroid-media")) {
+    if ((lflags & O_ACCMODE) != O_RDWR || !assistant_helper()) return Sys::fail(d::EACCES_);
+    return open_bridge(lflags, "media.sock", 0);
   }
   if (!strcmp(host_path, "/dev/idroid-camera-stream")) return open_camera(lflags, 5);
   if (!strcmp(host_path, "/dev/idroid-camera-front-stream")) return open_camera(lflags, 7);

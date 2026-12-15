@@ -17,6 +17,7 @@
 #include <ctime>
 
 #include "darwin.h"
+#include "cpu_topo.h"
 #include "log.h"
 #include "signals.h"
 #include "vm.h"
@@ -33,15 +34,35 @@ bool g_qos_nice = true;
 namespace {
 int g_base_nice = 0;           // the process's niceness at its start (inherited by forks)
 bool g_nice_usable = false;    // qos_nice_init found it may go back to g_base_nice
+bool g_affinity_usable = false;
+cpu_set_t g_e_affinity{};
+cpu_set_t g_all_affinity{};
 thread_local int t_nice = INT_MIN;  // the delta this thread has (INT_MIN: not set here)
+thread_local int t_affinity_tier = -1;  // -1 unknown, 0 all cores, 1 efficiency cores
 
 void set_nice_delta(int delta) {
   if (!g_nice_usable || delta == t_nice) return;
   if (setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), g_base_nice + delta) == 0) t_nice = delta;
 }
+
+void set_affinity_tier(int tier) {
+  if (!g_affinity_usable || tier == t_affinity_tier) return;
+  const cpu_set_t& mask = tier == 1 ? g_e_affinity : g_all_affinity;
+  if (sched_setaffinity(0, sizeof mask, &mask) == 0) t_affinity_tier = tier;
+}
 }  // namespace
 
 void qos_nice_init() {
+  const auto& topo = cpu_topo::info();
+  if (topo.heterogeneous && topo.e_cpus >= 1 && topo.p_cpus >= 2) {
+    cpu_set_t cur{};
+    if (sched_getaffinity(0, sizeof cur, &cur) == 0) {
+      CPU_AND(&g_e_affinity, &topo.e_mask, &cur);
+      CPU_AND(&g_all_affinity, &topo.all_mask, &cur);
+      if (CPU_COUNT(&g_e_affinity) >= 1 && CPU_COUNT(&g_all_affinity) > CPU_COUNT(&g_e_affinity))
+        g_affinity_usable = true;
+    }
+  }
   errno = 0;
   const int base = getpriority(PRIO_PROCESS, 0);
   if (base == -1 && errno) return;
@@ -62,10 +83,16 @@ void qos_nice_init() {
 constexpr int kNiceBackground = 6, kNiceUtility = 2;
 
 void qos_nice_apply(uint32_t qos) {
-  set_nice_delta(qos == 1 || qos == 2 ? kNiceBackground : qos == 3 ? kNiceUtility : 0);
+  const bool bg = (qos == 1 || qos == 2);
+  set_nice_delta(bg ? kNiceBackground : qos == 3 ? kNiceUtility : 0);
+  // Keep low-priority background work on E-cores so UI, WindowServer, and Metal stay snappy.
+  set_affinity_tier(g_qos_nice && bg ? 1 : 0);
 }
 
-void qos_nice_background(bool background) { set_nice_delta(background ? kNiceBackground : 0); }
+void qos_nice_background(bool background) {
+  set_nice_delta(background ? kNiceBackground : 0);
+  set_affinity_tier(g_qos_nice && background ? 1 : 0);
+}
 
 namespace {
 
@@ -157,7 +184,7 @@ int g_nworkers = 0;
 constexpr int kMaxConstrained = 64;
 constexpr int kMaxThreads = 512;  // WORKQUEUE_MAXTHREADS
 int g_constrained = 0;
-constexpr int kMaxPending = 1024;
+constexpr int kMaxPending = 2048;
 Request g_pending[kMaxPending];
 int g_npending = 0;
 
@@ -441,6 +468,7 @@ void reset_after_fork() {
   t_worker = nullptr;
   // The child's one thread may be a background worker's copy: the process's own niceness.
   t_nice = INT_MIN;
+  t_affinity_tier = -1;
   qos_nice_apply(0);
   new (&g_wq_lock) Lock();
   g_idle = nullptr;

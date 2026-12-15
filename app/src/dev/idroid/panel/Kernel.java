@@ -62,6 +62,8 @@ final class Kernel {
         ExitReport.finish();
         NetworkLink.start(c, home(c));
         AndroidFolder.start(c, Device.current(c));
+        TelephonyLink.start(c, Device.current(c));
+        MediaLink.start(c, Device.current(c));
         if (panelAnswers(c)) {
             if (Device.current(c) == Device.MAC) activeMacPanelSpec = savedMacPanelSpec(c);
             return State.RUNNING;
@@ -104,6 +106,7 @@ final class Kernel {
         boolean camera = device != Device.PHONE || !safe && c.getSharedPreferences("panel", Context.MODE_PRIVATE)
                 .getBoolean(CameraLink.ENABLED, true);
         GuestFiles.install(c, new File(home, "root"), camera);
+        if (!safe && device.ios()) Installer.ensureHelper(c, device);
         // Hardware rendering, where the GPU's host starts.
         PhoneDisplay display = null;
         String macPanelSpec = null;
@@ -347,6 +350,8 @@ final class Kernel {
      */
     static synchronized boolean deleteSystem(Context c, Device d) {
         AndroidFolder.stop(d);
+        TelephonyLink.stop(d);
+        MediaLink.stop(d);
         if (d == Device.current(c)) switchTo(c, d);
         File home = d.home(c), trash = trash(c);
         trash.mkdirs();

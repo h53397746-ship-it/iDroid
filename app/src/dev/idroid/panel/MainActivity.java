@@ -39,6 +39,7 @@ public final class MainActivity extends Activity {
     private volatile float sentVolume = -1;   // what the phone last told the guest
     private volatile long guestAt;   // when iOS's last came
     private PanelView panel;
+    private DynamicIslandView dynamicIsland;
     private GuestQuickActions quickActions;
     private HomeReady homeReady;
     private OrientationLockSync orientationLock;
@@ -219,8 +220,11 @@ public final class MainActivity extends Activity {
             macControls.updateHardwareKeyboard(getResources().getConfiguration());
         } else if (device == Device.PAD) setContentView(panel.withZoomButton());
         else {
-            setContentView(Build.VERSION.SDK_INT >= 30 ? aboveNavigationBar(panel) : panel);
-            if (hasPip(this)) panel.onLayout(this::updatePip);
+            setContentView(phoneContainer(panel));
+            panel.onLayout(() -> {
+                if (hasPip(this)) updatePip();
+                if (dynamicIsland != null) dynamicIsland.syncBounds(panel);
+            });
         }
         if (Build.VERSION.SDK_INT >= 30) installImmersiveInsetsListener();
         applyImmersiveMode();
@@ -440,6 +444,36 @@ public final class MainActivity extends Activity {
                 && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(NAV_BAR, false);
     }
 
+    /** The phone panel container, padded above the navigation bar on API 30+, with Dynamic Island. */
+    private View phoneContainer(PanelView panel) {
+        android.widget.FrameLayout root = Build.VERSION.SDK_INT >= 30
+                ? (android.widget.FrameLayout) aboveNavigationBar(panel)
+                : new android.widget.FrameLayout(this);
+        if (Build.VERSION.SDK_INT < 30) {
+            root.setBackgroundColor(0xff000000);
+            root.addView(panel);
+        }
+        dynamicIsland = new DynamicIslandView(this, panel);
+        root.addView(dynamicIsland, new android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.TOP | android.view.Gravity.LEFT));
+        return root;
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+        if (dynamicIsland != null && dynamicIsland.isExpanded()
+                && ev.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+            android.graphics.Rect r = new android.graphics.Rect();
+            if (dynamicIsland.getGlobalVisibleRect(r)
+                    && !r.contains(Math.round(ev.getRawX()), Math.round(ev.getRawY()))) {
+                dynamicIsland.collapse();
+            }
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
     /** The panel in a container padded by the navigation bar while it is kept shown. */
     @android.annotation.TargetApi(30)
     private View aboveNavigationBar(PanelView panel) {
@@ -607,6 +641,7 @@ public final class MainActivity extends Activity {
         if (mic != null) mic.focus(!small && resumed && hasWindowFocus());
         if (panel == null) return;
         if (quickActions != null) quickActions.setActive(resumed && !small);
+        if (dynamicIsland != null) dynamicIsland.setPipHidden(small);
         // The panel and audio stay connected until onStop. Release capture while minimized.
         if (small) {
             panel.cancelTouches();
@@ -655,6 +690,7 @@ public final class MainActivity extends Activity {
         updatePip();
         WindowBrightness.apply(this);
         applyImmersiveMode();
+        if (dynamicIsland != null) dynamicIsland.refreshLiveState();
     }
 
     @Override

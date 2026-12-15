@@ -1495,8 +1495,34 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
   } else if (level == IPPROTO_IP && opt == 3) {
     opt = IP_TOS;
   } else if (level == IPPROTO_TCP) {
+    // Darwin netinet/tcp.h option numbers -> Linux <linux/tcp.h>.
     if (opt == 1) opt = TCP_NODELAY;
-    else if (opt == 0x106 || opt == 0x200 || opt == 0x201) {
+    else if (opt == 0x02) opt = TCP_MAXSEG;
+    else if (opt == 0x04) opt = TCP_CORK;        // Darwin TCP_NOPUSH
+    else if (opt == 0x10) opt = TCP_KEEPIDLE;    // Darwin TCP_KEEPALIVE (seconds)
+    else if (opt == 0x101) opt = TCP_KEEPINTVL;
+    else if (opt == 0x102) opt = TCP_KEEPCNT;
+    else if (opt == 0x103) opt = TCP_QUICKACK;   // Darwin TCP_SENDMOREACKS
+    else if (opt == 0x20) {
+      // Darwin TCP_CONNECTIONTIMEOUT (seconds) <-> Linux TCP_USER_TIMEOUT (milliseconds).
+      int value = 0;
+      if (!get) {
+        if (a[4] < sizeof value) return Sys::fail(d::EINVAL_);
+        if (!copy_in(&value, a[3], sizeof value)) return Sys::fail(d::EFAULT_);
+        if (value < 0 || value > INT_MAX / 1000) return Sys::fail(d::EINVAL_);
+        int ms = value * 1000;
+        return host(setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &ms, sizeof ms));
+      }
+      socklen_t size = sizeof value;
+      if (getsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &value, &size)) return Sys::fail(d::err(errno));
+      return option_result(a, (value + 999) / 1000);
+    } else if (opt == 0x08 || opt == 0x80 || opt == 0x100 || opt == 0x104 || opt == 0x105 ||
+               opt == 0x300 || opt == 0x301) {
+      // Advisory Darwin TCP options (NOOPT, RXT_CONNDROPTIME, RXT_FINDROP, ENABLE_ECN,
+      // FASTOPEN, ADAPTIVE_READ/WRITE_TIMEOUT).
+      if (!get) return Sys::ok();
+      policy = true;
+    } else if (opt == 0x106 || opt == 0x200 || opt == 0x201) {
       int type;
       socklen_t size = sizeof type;
       if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size)) return Sys::fail(d::err(errno));
@@ -1572,10 +1598,37 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
   }
   if (!get) {
     if (a[4] && !vm::range_in_guest(a[3], a[4])) return Sys::fail(d::EFAULT_);
+    // On Linux, setsockopt(SO_RCVBUF / SO_SNDBUF) on a TCP socket sets SOCK_*BUF_LOCK,
+    // permanently disabling Linux's dynamic TCP window auto-tuning (tcp_moderate_rcvbuf).
+    // Darwin's CFNetwork/Network.framework routinely sets small initial 64-128 KiB buffers
+    // expecting XNU's SB_AUTOSIZE to keep scaling; leave Linux TCP auto-tuning unlocked
+    // unless the guest explicitly asks for a large (>= 2 MiB) buffer.
+    if (level == SOL_SOCKET && (opt == SO_RCVBUF || opt == SO_SNDBUF) &&
+        (domain == AF_INET || domain == AF_INET6)) {
+      int stype = 0;
+      socklen_t slen = sizeof stype;
+      if (!getsockopt(fd, SOL_SOCKET, SO_TYPE, &stype, &slen) && stype == SOCK_STREAM) {
+        if (a[4] < sizeof(int)) return Sys::fail(d::EINVAL_);
+        int requested = 0;
+        memcpy(&requested, gp<void>(a[3]), sizeof requested);
+        if (requested <= 0) return Sys::fail(d::EINVAL_);
+        if (requested < (2 << 20)) return Sys::ok();
+      }
+    }
     return host(setsockopt(fd, level, opt, gp<void>(a[3]), a[4]));
   }
   if (!vm::range_in_guest(a[4], sizeof(socklen_t))) return Sys::fail(d::EFAULT_);
   auto* len = gp<socklen_t>(a[4]);
+  if (level == SOL_SOCKET && (opt == SO_RCVBUF || opt == SO_SNDBUF) && *len >= sizeof(int)) {
+    if (!vm::range_in_guest(a[3], sizeof(int))) return Sys::fail(d::EFAULT_);
+    int value = 0;
+    socklen_t vlen = sizeof value;
+    if (getsockopt(fd, level, opt, &value, &vlen) < 0) return Sys::fail(d::err(errno));
+    // Linux reports doubled sk_rcvbuf/sk_sndbuf accounting; halve to match Darwin/POSIX.
+    *gp<int>(a[3]) = std::max(value / 2, 1);
+    *len = sizeof(int);
+    return Sys::ok();
+  }
   if (out_if || nosigpipe || policy || (level == SOL_SOCKET && opt == SO_ERROR)) {
     if (!vm::range_in_guest(a[3], sizeof(int))) return Sys::fail(d::EFAULT_);
     if (*len < sizeof(int)) return Sys::fail(d::EINVAL_);
@@ -2247,6 +2300,65 @@ void net_lo_closed(int port) {
   if (port >= 0 && lo_name(static_cast<uint32_t>(port), &un, &len, dir) && lo_stale(un, len)) unlink(un.sun_path);
 }
 
+namespace {
+struct DnsCacheSlot {
+  char host[256];
+  uint8_t addrs[64];
+  size_t len;
+  int64_t expires_sec;
+  ino_t net_ino;
+};
+constexpr size_t kDnsCacheSlots = 256;
+DnsCacheSlot g_dns_cache[kDnsCacheSlots];
+std::atomic_flag g_dns_lock = ATOMIC_FLAG_INIT;
+
+struct DnsHold {
+  DnsHold() { while (g_dns_lock.test_and_set(std::memory_order_acquire)) {} }
+  ~DnsHold() { g_dns_lock.clear(std::memory_order_release); }
+};
+
+int64_t mono_sec() {
+  timespec ts{};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec;
+}
+
+ino_t current_net_inode() {
+  char p[path::kMax + 32];
+  snprintf(p, sizeof p, "%s/../network-v4", path::root());
+  struct stat st{};
+  return stat(p, &st) == 0 ? st.st_ino : 0;
+}
+
+size_t normalize_dns_key(const char* name, size_t n, char (&out)[256]) {
+  if (n && name[n - 1] == '.') --n;
+  if (!n || n >= sizeof out) return 0;
+  for (size_t i = 0; i < n; ++i)
+    out[i] = static_cast<char>(tolower(static_cast<unsigned char>(name[i])));
+  out[n] = 0;
+  return n;
+}
+
+uint32_t dns_slot_index(const char* key, size_t n) {
+  uint32_t h = 2166136261u;
+  for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<uint8_t>(key[i])) * 16777619u;
+  return h & (kDnsCacheSlots - 1);
+}
+
+bool is_remote_quic_udp443(int fd, const Address& dst) {
+  if (loopback(dst.storage)) return false;
+  uint16_t port = 0;
+  if (dst.storage.ss_family == AF_INET)
+    port = reinterpret_cast<const sockaddr_in*>(&dst.storage)->sin_port;
+  else if (dst.storage.ss_family == AF_INET6)
+    port = reinterpret_cast<const sockaddr_in6*>(&dst.storage)->sin6_port;
+  if (port != htons(443)) return false;
+  int type = 0;
+  socklen_t length = sizeof type;
+  return !getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) && type == SOCK_DGRAM;
+}
+}  // namespace
+
 // The static NDK resolver cannot query this phone's DNS. Use Android's resolver
 // socket for AF_INET / SOCK_STREAM results, with the app's default network,
 // falling back to /etc/resolv.conf UDP DNS queries on standard Linux hosts.
@@ -2263,6 +2375,21 @@ Sys resolve4(const uint64_t* a) {
   *len = 0;
   if (!cap) return Sys::ok();
   if (!vm::range_in_guest(a[2], cap)) return Sys::fail(d::EFAULT_);
+
+  char key[256];
+  const size_t klen = normalize_dns_key(name, a[5], key);
+  const ino_t net_ino = current_net_inode();
+  const int64_t now = mono_sec();
+  if (klen) {
+    DnsHold hold;
+    const auto& slot = g_dns_cache[dns_slot_index(key, klen)];
+    if (slot.len > 0 && slot.net_ino == net_ino && slot.expires_sec > now && !strcmp(slot.host, key)) {
+      const size_t copy_n = std::min(slot.len, cap & ~size_t{3});
+      memcpy(gp<uint8_t>(a[2]), slot.addrs, copy_n);
+      *len = copy_n;
+      return Sys::ok();
+    }
+  }
   int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
   if (fd < 0) return Sys::fail(d::err(errno));
   timeval tv{5, 0};
@@ -2297,6 +2424,15 @@ Sys resolve4(const uint64_t* a) {
   // queries) is Android's answer to respect, not a cue to retry over UDP.
   if (!used_android_dns) {
     resolve4_linux_dns(name, a[5], gp<uint8_t>(a[2]), cap, len);
+  }
+  if (klen && *len >= 4) {
+    DnsHold hold;
+    auto& slot = g_dns_cache[dns_slot_index(key, klen)];
+    memcpy(slot.host, key, klen + 1);
+    slot.len = std::min(*len, sizeof slot.addrs);
+    memcpy(slot.addrs, gp<uint8_t>(a[2]), slot.len);
+    slot.expires_sec = mono_sec() + 60;
+    slot.net_ino = net_ino;
   }
   return Sys::ok();
 }
@@ -2334,16 +2470,9 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       if ((ep.srcif && ep.srcif != kInterfaceIndex) || a[5]) { *out = Sys::fail(d::ENOTSUP_); return true; }
       Address dst, src;
       int e = dst.read(ep.dst, ep.dst_len);
-      // WebKit retries QUIC path migration indefinitely without NECP flow
-      // registrations. Let its TCP candidate win before it starts migrating.
-      if (!e && dst.storage.ss_family == AF_INET &&
-          reinterpret_cast<sockaddr_in*>(dst.ptr())->sin_port == htons(443) &&
-          std::string_view(g_exe_path).ends_with("/com.apple.WebKit.Networking")) {
-        int type;
-        socklen_t length = sizeof type;
-        if (!getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) && type == SOCK_DGRAM)
-          e = d::err(ENETUNREACH);
-      }
+      // Network.framework / NSURLSession across iOS apps retries QUIC path migration
+      // indefinitely without NECP flow registrations; fail remote UDP:443 fast so TCP wins.
+      if (!e && is_remote_quic_udp443(fd, dst)) e = d::err(ENETUNREACH);
       if (!e && ep.src) {
         e = src.read(ep.src, ep.src_len, true);
         bool done = false;
@@ -2370,6 +2499,7 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         }
         *out = Sys::ok();  // PF_SYSTEM control socket
       } else if (e) *out = Sys::fail(e);
+      else if (n != B_bind && is_remote_quic_udp443(fd, addr)) *out = Sys::fail(d::err(ENETUNREACH));
       else {
         bool done = false;
         if ((e = lo_route(fd, addr, n == B_bind, &done))) *out = Sys::fail(e);

@@ -117,12 +117,18 @@ final class AndroidFolder {
         }
     }
 
+    private static boolean hasValidSafTree(Context app, String saved) {
+        return saved != null && app.getContentResolver().getPersistedUriPermissions().stream()
+                .anyMatch(p -> p.isReadPermission() && saved.equals(p.getUri().toString()));
+    }
+
     static synchronized void start(Context context, Device device) {
         if (!device.ios()) return;
         Context app = context.getApplicationContext();
         String saved = prefs(app).getString(device.name(), null);
-        if (saved == null || !app.getContentResolver().getPersistedUriPermissions().stream()
-                .anyMatch(p -> p.isReadPermission() && saved.equals(p.getUri().toString()))) {
+        boolean hasSaf = hasValidSafTree(app, saved);
+        boolean hasMedia = MediaLink.enabled(app);
+        if (!hasSaf && !hasMedia) {
             stop(device);
             return;
         }
@@ -179,12 +185,18 @@ final class AndroidFolder {
             byte[] bytes = new byte[length];
             in.readFully(bytes);
             String saved = prefs(app).getString(device.name(), null);
-            if (saved == null) {
+            boolean hasSaf = hasValidSafTree(app, saved);
+            boolean hasMedia = MediaLink.enabled(app);
+            if (!hasSaf && !hasMedia) {
                 frame(out, "{\"error\":\"offline\"}".getBytes(StandardCharsets.UTF_8));
             } else {
                 JSONObject request = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
                 try {
-                    respond(app, device, saved, request, out);
+                    if (hasMedia) {
+                        respondVirtualRoot(app, device, hasSaf ? saved : null, request, out);
+                    } else {
+                        respond(app, device, saved, request, out);
+                    }
                 } catch (FileNotFoundException e) {
                     frame(out, "{\"error\":\"missing\"}".getBytes(StandardCharsets.UTF_8));
                 }
@@ -259,5 +271,128 @@ final class AndroidFolder {
         }
         if (wanted != null) throw new FileNotFoundException();
         return rows;
+    }
+
+    private static void respondVirtualRoot(Context app, Device device, String savedSaf,
+                                           JSONObject request, DataOutputStream out)
+            throws IOException, JSONException {
+        String op = request.getString("op");
+        JSONArray path = request.getJSONArray("path");
+        if (path.length() == 0) {
+            JSONObject rootItem = new JSONObject().put("name", "Android").put("folder", true);
+            JSONObject res = new JSONObject().put("item", rootItem);
+            if ("get".equals(op)) throw new FileNotFoundException();
+            if ("list".equals(op)) {
+                JSONArray top = new JSONArray();
+                if (MediaLink.hasVisualPermission(app)) {
+                    top.put(new JSONObject().put("id", "@photos").put("name", "Photos & Videos").put("folder", true));
+                }
+                if (MediaLink.hasAudioPermission(app)) {
+                    top.put(new JSONObject().put("id", "@audio").put("name", "Music & Audio").put("folder", true));
+                }
+                if (savedSaf != null) {
+                    top.put(new JSONObject().put("id", "@saf").put("name", "Shared Folder").put("folder", true));
+                }
+                res.put("children", top);
+            }
+            frame(out, res.toString().getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+
+        String head = path.getString(0);
+        if ("@saf".equals(head)) {
+            if (savedSaf == null) throw new FileNotFoundException();
+            JSONArray sub = new JSONArray();
+            for (int i = 1; i < path.length(); i++) sub.put(path.getString(i));
+            JSONObject delegated = new JSONObject().put("op", op).put("path", sub);
+            if (sub.length() == 0 && "item".equals(op)) {
+                JSONObject item = new JSONObject().put("id", "@saf").put("name", "Shared Folder").put("folder", true);
+                frame(out, new JSONObject().put("item", item).toString().getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            respond(app, device, savedSaf, delegated, out);
+            return;
+        }
+
+        if ("@photos".equals(head)) {
+            if (!MediaLink.hasVisualPermission(app)) throw new FileNotFoundException();
+            if (path.length() == 1) {
+                if ("get".equals(op)) throw new FileNotFoundException();
+                JSONObject item = new JSONObject().put("id", "@photos").put("name", "Photos & Videos").put("folder", true);
+                JSONObject res = new JSONObject().put("item", item);
+                if ("list".equals(op)) res.put("children", MediaLink.queryVisualBuckets(app));
+                frame(out, res.toString().getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            String bucketToken = path.getString(1);
+            if (!bucketToken.startsWith("@bucket:")) throw new FileNotFoundException();
+            String bucketId = bucketToken.substring(8);
+            if (path.length() == 2) {
+                if ("get".equals(op)) throw new FileNotFoundException();
+                JSONObject item = new JSONObject().put("id", bucketToken).put("name", "Album").put("folder", true);
+                JSONArray buckets = MediaLink.queryVisualBuckets(app);
+                for (int i = 0; i < buckets.length(); i++) {
+                    JSONObject b = buckets.getJSONObject(i);
+                    if (bucketToken.equals(b.optString("id"))) { item = b; break; }
+                }
+                JSONObject res = new JSONObject().put("item", item);
+                if ("list".equals(op)) res.put("children", MediaLink.queryVisualItems(app, bucketId, 300));
+                frame(out, res.toString().getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            if (path.length() == 3) {
+                serveMediaLeaf(app, path.getString(2), op, out);
+                return;
+            }
+            throw new FileNotFoundException();
+        }
+
+        if ("@audio".equals(head)) {
+            if (!MediaLink.hasAudioPermission(app)) throw new FileNotFoundException();
+            if (path.length() == 1) {
+                if ("get".equals(op)) throw new FileNotFoundException();
+                JSONObject item = new JSONObject().put("id", "@audio").put("name", "Music & Audio").put("folder", true);
+                JSONObject res = new JSONObject().put("item", item);
+                if ("list".equals(op)) res.put("children", MediaLink.queryAudioItems(app, 300));
+                frame(out, res.toString().getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            if (path.length() == 2) {
+                serveMediaLeaf(app, path.getString(1), op, out);
+                return;
+            }
+            throw new FileNotFoundException();
+        }
+
+        // Backward compatibility for bookmarks acquired before MediaLink was enabled.
+        if (savedSaf != null) {
+            respond(app, device, savedSaf, request, out);
+            return;
+        }
+        throw new FileNotFoundException();
+    }
+
+    private static void serveMediaLeaf(Context app, String mediaToken, String op, DataOutputStream out)
+            throws IOException, JSONException {
+        if ("list".equals(op)) throw new FileNotFoundException();
+        JSONObject meta = MediaLink.querySingleMediaMeta(app, mediaToken);
+        Uri uri = MediaLink.resolveMediaUri(app, mediaToken);
+        if (meta == null || uri == null) throw new FileNotFoundException();
+        JSONObject res = new JSONObject().put("item", meta);
+        if (!"get".equals(op)) {
+            frame(out, res.toString().getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        try (InputStream source = app.getContentResolver().openInputStream(uri)) {
+            if (source == null) throw new FileNotFoundException();
+            frame(out, res.toString().getBytes(StandardCharsets.UTF_8));
+            byte[] buf = new byte[65536];
+            for (int n; (n = source.read(buf)) != -1; ) {
+                if (!MediaLink.enabled(app)) throw new IOException("revoked");
+                out.writeInt(n);
+                out.write(buf, 0, n);
+            }
+            out.writeInt(0);
+        }
     }
 }

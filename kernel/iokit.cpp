@@ -911,18 +911,61 @@ void sync_display_timing() {
 }
 
 // The disk's size is the phone's storage, where the files are: statfs answers that storage's
-// free space, and Settings takes the used space as the disk's size less that. The registry
-// is made ahead of time, maybe on another machine, so its size (128 GB) is replaced here.
+// free space, and Settings takes the used space as the disk's size less that. On iPhone
+// guests, ensure at least the configured nominal capacity (default 256 GB).
 void size_disk() {
   char hp[path::kMax];
   path::resolve("/private/var", true, hp);
   struct statfs hs{};
   statfs(hp, &hs);
-  const uint64_t size = static_cast<uint64_t>(hs.f_blocks) * hs.f_bsize;
+  uint64_t size = static_cast<uint64_t>(hs.f_blocks) * hs.f_bsize;
+  if (identity::phone() && identity::get().disk_bytes > size) size = identity::get().disk_bytes;
   for (auto& n : g_nodes) {
     if (n.cls != "IOMedia") continue;
     for (auto& kv : n.props.dict)
       if (kv.first == "Size") kv.second.num = size;
+  }
+}
+
+void sync_device_identity() {
+  if (!identity::phone()) return;
+  const auto& id = identity::get();
+  auto make_cstr_data = [](const char* s) {
+    Value v;
+    v.t = Value::kData;
+    v.s.assign(s, strlen(s) + 1);
+    return v;
+  };
+  auto make_raw_data = [](const void* p, size_t n) {
+    Value v;
+    v.t = Value::kData;
+    v.s.assign(static_cast<const char*>(p), n);
+    return v;
+  };
+  auto make_str = [](const char* s) {
+    Value v;
+    v.t = Value::kString;
+    v.s = s;
+    return v;
+  };
+  if (g_dt_root >= 0 && g_dt_root < static_cast<int>(g_nodes.size())) {
+    Value& dp = g_nodes[g_dt_root].props;
+    if (id.serial_number[0]) set_prop(dp, "serial-number", make_cstr_data(id.serial_number));
+    if (id.mlb_serial[0]) set_prop(dp, "mlb-serial-number", make_cstr_data(id.mlb_serial));
+    if (id.model_number[0]) set_prop(dp, "model-number", make_cstr_data(id.model_number));
+    if (id.regulatory_model[0]) set_prop(dp, "regulatory-model-number", make_cstr_data(id.regulatory_model));
+    if (id.region_info[0]) set_prop(dp, "region-info", make_cstr_data(id.region_info));
+    set_prop(dp, "mac-address-wifi0", make_raw_data(id.wifi_mac, sizeof id.wifi_mac));
+    set_prop(dp, "mac-address-bluetooth0", make_raw_data(id.bt_mac, sizeof id.bt_mac));
+    set_prop(dp, "mac-address-ethernet0", make_raw_data(id.eth_mac, sizeof id.eth_mac));
+    set_prop(dp, "local-mac-address", make_raw_data(id.wifi_mac, sizeof id.wifi_mac));
+  }
+  for (auto& n : g_nodes) {
+    if (n.cls == "AppleARMPE") {
+      if (id.serial_number[0]) set_prop(n.props, "IOPlatformSerialNumber", make_str(id.serial_number));
+      if (id.platform_uuid[0]) set_prop(n.props, "IOPlatformUUID", make_str(id.platform_uuid));
+      break;
+    }
   }
 }
 
@@ -962,6 +1005,7 @@ void load() {
   }
   sync_display_timing();
   size_disk();
+  sync_device_identity();
   add_virtual_services();
   for (size_t i = 0; i < g_nodes.size() && g_battery < 0; ++i)
     if (conforms(g_nodes[i], "IOPMPowerSource")) g_battery = static_cast<int>(i);

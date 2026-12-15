@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="media_bridge_title">Photos, media &amp; files sync</string>
+    <string name="media_bridge_off">Off · Expose Android Photos, Videos, and Music in iOS Files and allow Photo sync in iDroid Assistant.</string>
+    <string name="media_bridge_on">On · Android Photos, Videos, and Music appear in iOS Files and iDroid Assistant.</string>
+    <string name="media_bridge_revoked">On, media permissions missing. Tap to turn off.</string>
+    <string name="media_bridge_denied">Allow Photos and Media permissions for iDroid in Android settings, then turn this switch on again.</string>
+</resources>

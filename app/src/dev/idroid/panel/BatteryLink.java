@@ -30,6 +30,8 @@ import java.nio.ByteOrder;
 final class BatteryLink {
     private static final int MAGIC = 0x54424449;  // 'IDBT'
     private static BatteryLink instance;
+    static volatile int cachedPercent = -1;
+    static volatile boolean cachedCharging;
 
     private final Context app;
     private final Object lock = new Object();
@@ -138,6 +140,9 @@ final class BatteryLink {
         int percent = Math.max(0, Math.min(100, level * 100 / scale));
         int status = i.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN);
         int plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+        cachedPercent = percent;
+        cachedCharging = status == BatteryManager.BATTERY_STATUS_CHARGING
+                || status == BatteryManager.BATTERY_STATUS_FULL || plugged != 0;
         BatteryManager bm = app.getSystemService(BatteryManager.class);
         // Microamperes, by the documentation; the sign is not the same from one vendor to
         // the next, the charging status is: into the battery while it charges, out otherwise.

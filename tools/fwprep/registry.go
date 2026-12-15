@@ -197,9 +197,9 @@ type regNode struct {
 var fills = map[string][]byte{
 	"serial-number":           []byte("F2LXJ0NN0D27\x00"),
 	"mlb-serial-number":       []byte("C07D27000000000AB\x00"),
-	"region-info":             []byte("CH/A\x00"),
-	"model-number":            []byte("MPUX3\x00"),
-	"regulatory-model-number": []byte("A2649\x00"),
+	"region-info":             []byte("LL/A\x00"),
+	"model-number":            []byte("MYW13\x00"),
+	"regulatory-model-number": []byte("A3520\x00"),
 	"config-number":           make([]byte, 16),
 	"unique-chip-id":          u64(0x001A2B3C4D5E6F70),
 	"chip-id":                 u32(0x8110),

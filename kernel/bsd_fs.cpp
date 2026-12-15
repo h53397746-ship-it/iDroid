@@ -27,6 +27,7 @@
 #include "cred.h"
 #include "darwin.h"
 #include "download.h"
+#include "identity.h"
 #include "loader.h"
 #include "log.h"
 #include "memobj.h"
@@ -112,8 +113,13 @@ void fill_statfs(const Mount& m, const char* host_path, uint8_t* out) {
   statfs(host_path, &hs);
   uint32_t bsize = 4096;
   int32_t iosize = 1 << 20;
-  uint64_t blocks = hs.f_blocks * hs.f_bsize / bsize, bfree = hs.f_bfree * hs.f_bsize / bsize,
-           bavail = hs.f_bavail * hs.f_bsize / bsize, files = hs.f_files, ffree = hs.f_ffree;
+  uint64_t total_bytes = static_cast<uint64_t>(hs.f_blocks) * hs.f_bsize;
+  if (identity::phone() && m.on[0] == '/' && identity::get().disk_bytes > total_bytes)
+    total_bytes = identity::get().disk_bytes;
+  uint64_t free_bytes = std::min(static_cast<uint64_t>(hs.f_bfree) * hs.f_bsize, total_bytes);
+  uint64_t avail_bytes = std::min(static_cast<uint64_t>(hs.f_bavail) * hs.f_bsize, total_bytes);
+  uint64_t blocks = total_bytes / bsize, bfree = free_bytes / bsize,
+           bavail = avail_bytes / bsize, files = hs.f_files, ffree = hs.f_ffree;
   memcpy(out + 0, &bsize, 4);
   memcpy(out + 4, &iosize, 4);
   memcpy(out + 8, &blocks, 8);
@@ -500,7 +506,11 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
   if (rv) {
     struct statfs hs{};
     statfs(host_path, &hs);
-    uint64_t total = hs.f_blocks * hs.f_bsize, freeb = hs.f_bfree * hs.f_bsize, avail = hs.f_bavail * hs.f_bsize;
+    uint64_t total = static_cast<uint64_t>(hs.f_blocks) * hs.f_bsize;
+    if (identity::phone() && mnt.on[0] == '/' && identity::get().disk_bytes > total)
+      total = identity::get().disk_bytes;
+    uint64_t freeb = std::min(static_cast<uint64_t>(hs.f_bfree) * hs.f_bsize, total);
+    uint64_t avail = std::min(static_cast<uint64_t>(hs.f_bavail) * hs.f_bsize, total);
     // Not in the order of their bits: SPACEUSED follows SPACEAVAIL, the three of the top
     // come before FSTYPENAME, and OWNER before FSSUBTYPE (tests/abi/volattr.c finds XNU's
     // order from pairs of them).

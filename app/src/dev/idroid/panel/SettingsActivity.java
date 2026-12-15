@@ -57,6 +57,8 @@ public final class SettingsActivity extends Activity {
     private boolean showDesktopSetup;
     private boolean resumedOnce;
     private boolean micEnabled;
+    private boolean telephonyEnabled;
+    private boolean mediaEnabled;
     private boolean restartingMac;
     private String lastMacDisplayDesc = "";
     private TextView back, title;
@@ -116,8 +118,10 @@ public final class SettingsActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (resumedOnce && page == Page.MAIN && Device.current(this) == Device.PHONE
-                && micEnabled != MicLink.enabled(this)) render();
+        if (resumedOnce && page == Page.MAIN && Device.current(this).ios()
+                && (micEnabled != MicLink.enabled(this)
+                        || telephonyEnabled != TelephonyLink.enabled(this)
+                        || mediaEnabled != MediaLink.enabled(this))) render();
         if (resumedOnce && Device.current(this) == Device.MAC) {
             if (page == Page.MAIN) {
                 if (desktopDetail != null) desktopDetail.setText(desktopSummary());
@@ -268,6 +272,38 @@ public final class SettingsActivity extends Activity {
                             }
                         }).show();
             }
+        } else if (request == TelephonyLink.REQUEST) {
+            boolean anyGranted = TelephonyLink.hasAnyPermission(this);
+            TelephonyLink.setOptIn(this, anyGranted);
+            render();
+            if (!anyGranted && results.length > 0 && !isFinishing() && !isDestroyed()) {
+                new AlertDialog.Builder(this).setTitle(R.string.telephony_title).setMessage(R.string.telephony_denied)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.settings_title, (dialog, which) -> {
+                            try {
+                                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        android.net.Uri.fromParts("package", getPackageName(), null)));
+                            } catch (ActivityNotFoundException e) {
+                                openSettingsAction(Settings.ACTION_SETTINGS);
+                            }
+                        }).show();
+            }
+        } else if (request == MediaLink.REQUEST) {
+            boolean anyGranted = MediaLink.hasAnyPermission(this);
+            MediaLink.setOptIn(this, anyGranted);
+            render();
+            if (!anyGranted && results.length > 0 && !isFinishing() && !isDestroyed()) {
+                new AlertDialog.Builder(this).setTitle(R.string.media_bridge_title).setMessage(R.string.media_bridge_denied)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.settings_title, (dialog, which) -> {
+                            try {
+                                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        android.net.Uri.fromParts("package", getPackageName(), null)));
+                            } catch (ActivityNotFoundException e) {
+                                openSettingsAction(Settings.ACTION_SETTINGS);
+                            }
+                        }).show();
+            }
         }
     }
 
@@ -362,6 +398,15 @@ public final class SettingsActivity extends Activity {
                     getString(R.string.phone_pixel_perfect_detail),
                     prefs.getBoolean(PhoneDisplay.PIXEL_PERFECT, false),
                     (button, checked) -> prefs.edit().putBoolean(PhoneDisplay.PIXEL_PERFECT, checked).apply());
+            android.content.SharedPreferences panelPrefs = getSharedPreferences("panel", MODE_PRIVATE);
+            boolean islandOn = panelPrefs.getBoolean(DynamicIslandView.PREF, true);
+            ui.switchRow(group(null), getString(R.string.settings_dynamic_island),
+                    getString(islandOn ? R.string.settings_dynamic_island_on : R.string.settings_dynamic_island_off),
+                    islandOn,
+                    (button, checked) -> {
+                        panelPrefs.edit().putBoolean(DynamicIslandView.PREF, checked).apply();
+                        button.post(this::render);
+                    });
         }
         g = group(getString(R.string.panel_brightness));
         android.widget.SeekBar brightness = new android.widget.SeekBar(this);
@@ -428,13 +473,34 @@ public final class SettingsActivity extends Activity {
                     prefs.getBoolean(CameraLink.ENABLED, true),
                     (button, checked) -> prefs.edit().putBoolean(CameraLink.ENABLED, checked).apply());
             row(guest, getString(R.string.clip_title), getString(R.string.clip_detail), v -> GuestClipboard.menu(this));
-            boolean optedIn = MicLink.optedIn(this);
+        }
+        if (current.ios()) {
+            LinearLayout bridges = group(null);
+            boolean micOpted = MicLink.optedIn(this);
             micEnabled = MicLink.enabled(this);
-            ui.switchRow(guest, getString(R.string.mic_input),
-                    getString(!optedIn ? R.string.mic_disabled :
-                            micEnabled ? R.string.mic_enabled : R.string.mic_revoked), optedIn,
+            ui.switchRow(bridges, getString(R.string.mic_input),
+                    getString(!micOpted ? R.string.mic_disabled :
+                            micEnabled ? R.string.mic_enabled : R.string.mic_revoked), micOpted,
                     (button, checked) -> {
                         MicLink.toggle(this, checked);
+                        button.post(this::render);
+                    });
+            boolean telOpted = TelephonyLink.optedIn(this);
+            telephonyEnabled = TelephonyLink.enabled(this);
+            ui.switchRow(bridges, getString(R.string.telephony_title),
+                    getString(!telOpted ? R.string.telephony_off :
+                            telephonyEnabled ? R.string.telephony_on : R.string.telephony_revoked), telOpted,
+                    (button, checked) -> {
+                        TelephonyLink.toggle(this, checked);
+                        button.post(this::render);
+                    });
+            boolean medOpted = MediaLink.optedIn(this);
+            mediaEnabled = MediaLink.enabled(this);
+            ui.switchRow(bridges, getString(R.string.media_bridge_title),
+                    getString(!medOpted ? R.string.media_bridge_off :
+                            mediaEnabled ? R.string.media_bridge_on : R.string.media_bridge_revoked), medOpted,
+                    (button, checked) -> {
+                        MediaLink.toggle(this, checked);
                         button.post(this::render);
                     });
         }

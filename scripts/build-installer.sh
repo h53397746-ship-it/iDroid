@@ -21,6 +21,21 @@ xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -Os -fobjc-ar
   guest/maps/MapSnapshot.m -o "$O/idroid-map-snapshot.dylib"
 codesign -f -s - "$O/idroid-map-snapshot.dylib"
 
+# Package the MobilePhone / MobileSMS Android telephony shim staged in /usr/libexec.
+xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -Os -fobjc-arc -Wall \
+  -dynamiclib -install_name /usr/libexec/idroid-telephony.dylib \
+  -framework Foundation -framework UIKit -framework QuartzCore \
+  guest/share/TelephonyLink.m guest/share/PhoneSMS.m guest/telephony/TelephonyShim.m \
+  -o "$O/idroid-telephony.dylib"
+codesign -f -s - "$O/idroid-telephony.dylib"
+
+# Package the About / Device Info shim staged in /usr/libexec.
+xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -Os -fobjc-arc -Wall \
+  -dynamiclib -install_name /usr/libexec/idroid-deviceinfo.dylib \
+  -framework Foundation -framework UIKit \
+  guest/deviceinfo/DeviceInfoShim.m -o "$O/idroid-deviceinfo.dylib"
+codesign -f -s - "$O/idroid-deviceinfo.dylib"
+
 app="$O/share/Payload/Install.app"
 ext="$app/PlugIns/Share.appex"
 mkdir -p "$ext"
@@ -52,5 +67,7 @@ xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O1 -Wall -fob
   -fapplication-extension -e _NSExtensionMain -framework Foundation -framework FileProvider \
   -framework UniformTypeIdentifiers guest/share/Folder.m guest/share/FolderLink.m -o "$folder/Folder"
 codesign -f -s - --entitlements guest/share/Folder.entitlements "$folder"
-build_share guest/clipboard/main.m -framework FileProvider -o "$app/Install"
+build_share guest/clipboard/main.m guest/share/TelephonyLink.m guest/share/Sideloader.m guest/share/PhoneSMS.m \
+  guest/share/MediaSync.m -framework FileProvider -framework Photos -framework PhotosUI -framework Contacts \
+  -o "$app/Install"
 codesign -f -s - --entitlements guest/share/Folder.entitlements "$app"
