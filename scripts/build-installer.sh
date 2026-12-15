@@ -24,7 +24,7 @@ codesign -f -s - "$O/idroid-map-snapshot.dylib"
 # Package the MobilePhone / MobileSMS Android telephony shim staged in /usr/libexec.
 xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=${IOS_MIN:-27.0} -Os -fobjc-arc -Wall \
   -dynamiclib -install_name /usr/libexec/idroid-telephony.dylib \
-  -framework Foundation -framework UIKit -framework QuartzCore \
+  -framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics \
   guest/share/TelephonyLink.m guest/share/PhoneSMS.m guest/telephony/TelephonyShim.m \
   -o "$O/idroid-telephony.dylib"
 codesign -f -s - "$O/idroid-telephony.dylib"
