@@ -9,20 +9,20 @@ set -e
 cd "$(dirname "$0")/.."
 O=build/guest-installer
 mkdir -p "$O"
-xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -g -Wall -fobjc-arc \
+xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=${IOS_MIN:-27.0} -O1 -g -Wall -fobjc-arc \
   -framework Foundation guest/installer/idroid-installd.m -o "$O/idroid-installd"
 rm -rf "$O/idroid-installd.dSYM"
 codesign -f -s - --entitlements guest/installer/entitlements.plist "$O/idroid-installd" 2>/dev/null
 ls -l "$O/idroid-installd"
 
 # Package the Maps widget adapter with the other files staged in /usr/libexec.
-xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -Os -fobjc-arc -Wall \
+xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=${IOS_MIN:-27.0} -Os -fobjc-arc -Wall \
   -dynamiclib -install_name /usr/libexec/idroid-map-snapshot.dylib -framework Foundation \
   guest/maps/MapSnapshot.m -o "$O/idroid-map-snapshot.dylib"
 codesign -f -s - "$O/idroid-map-snapshot.dylib"
 
 # Package the MobilePhone / MobileSMS Android telephony shim staged in /usr/libexec.
-xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -Os -fobjc-arc -Wall \
+xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=${IOS_MIN:-27.0} -Os -fobjc-arc -Wall \
   -dynamiclib -install_name /usr/libexec/idroid-telephony.dylib \
   -framework Foundation -framework UIKit -framework QuartzCore \
   guest/share/TelephonyLink.m guest/share/PhoneSMS.m guest/telephony/TelephonyShim.m \
@@ -30,7 +30,7 @@ xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -Os -fobjc-ar
 codesign -f -s - "$O/idroid-telephony.dylib"
 
 # Package the About / Device Info shim staged in /usr/libexec.
-xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -Os -fobjc-arc -Wall \
+xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=${IOS_MIN:-27.0} -Os -fobjc-arc -Wall \
   -dynamiclib -install_name /usr/libexec/idroid-deviceinfo.dylib \
   -framework Foundation -framework UIKit \
   guest/deviceinfo/DeviceInfoShim.m -o "$O/idroid-deviceinfo.dylib"
